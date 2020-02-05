@@ -18,11 +18,11 @@
 
 #include <grpc/support/port_platform.h>
 
-#include "src/core/lib/iomgr/logical_thread.h"
+#include "src/core/lib/iomgr/work_serializer.h"
 
 namespace grpc_core {
 
-DebugOnlyTraceFlag grpc_logical_thread_trace(false, "logical_thread");
+DebugOnlyTraceFlag grpc_work_serializer_trace(false, "work_serializer");
 
 struct CallbackWrapper {
   CallbackWrapper(std::function<void()> cb, const grpc_core::DebugLocation& loc)
@@ -33,76 +33,92 @@ struct CallbackWrapper {
   const DebugLocation location;
 };
 
-void LogicalThreadImpl::Run(std::function<void()> callback,
-                            const grpc_core::DebugLocation& location) {
-  if (GRPC_TRACE_FLAG_ENABLED(grpc_logical_thread_trace)) {
-    gpr_log(GPR_INFO, "LogicalThread::Run() %p Scheduling callback [%s:%d]",
+class WorkSerializer::WorkSerializerImpl : public Orphanable {
+ public:
+  void Run(std::function<void()> callback,
+           const grpc_core::DebugLocation& location);
+
+  void Orphan() override;
+
+ private:
+  void DrainQueue();
+
+  // An initial size of 1 keeps track of whether the work serializer has been
+  // orphaned.
+  Atomic<size_t> size_{1};
+  MultiProducerSingleConsumerQueue queue_;
+};
+
+void WorkSerializer::WorkSerializerImpl::Run(
+    std::function<void()> callback, const grpc_core::DebugLocation& location) {
+  if (GRPC_TRACE_FLAG_ENABLED(grpc_work_serializer_trace)) {
+    gpr_log(GPR_INFO, "WorkSerializer::Run() %p Scheduling callback [%s:%d]",
             this, location.file(), location.line());
   }
   const size_t prev_size = size_.FetchAdd(1);
-  // The logical thread should not have been orphaned.
+  // The work serializer should not have been orphaned.
   GPR_DEBUG_ASSERT(prev_size > 0);
   if (prev_size == 1) {
-    // There is no other closure executing right now on this logical thread.
+    // There is no other closure executing right now on this work serializer.
     // Execute this closure immediately.
-    if (GRPC_TRACE_FLAG_ENABLED(grpc_logical_thread_trace)) {
+    if (GRPC_TRACE_FLAG_ENABLED(grpc_work_serializer_trace)) {
       gpr_log(GPR_INFO, "  Executing immediately");
     }
     callback();
-    // Loan this thread to the logical thread and drain the queue.
+    // Loan this thread to the work serializer thread and drain the queue.
     DrainQueue();
   } else {
     CallbackWrapper* cb_wrapper =
         new CallbackWrapper(std::move(callback), location);
-    // There already are closures executing on this logical thread. Simply add
+    // There already are closures executing on this work serializer. Simply add
     // this closure to the queue.
-    if (GRPC_TRACE_FLAG_ENABLED(grpc_logical_thread_trace)) {
+    if (GRPC_TRACE_FLAG_ENABLED(grpc_work_serializer_trace)) {
       gpr_log(GPR_INFO, "  Scheduling on queue : item %p", cb_wrapper);
     }
     queue_.Push(&cb_wrapper->mpscq_node);
   }
 }
 
-void LogicalThreadImpl::Orphan() {
-  if (GRPC_TRACE_FLAG_ENABLED(grpc_logical_thread_trace)) {
-    gpr_log(GPR_INFO, "LogicalThread::Orphan() %p", this);
+void WorkSerializer::WorkSerializerImpl::Orphan() {
+  if (GRPC_TRACE_FLAG_ENABLED(grpc_work_serializer_trace)) {
+    gpr_log(GPR_INFO, "WorkSerializer::Orphan() %p", this);
   }
   size_t prev_size = size_.FetchSub(1);
   if (prev_size == 1) {
-    if (GRPC_TRACE_FLAG_ENABLED(grpc_logical_thread_trace)) {
+    if (GRPC_TRACE_FLAG_ENABLED(grpc_work_serializer_trace)) {
       gpr_log(GPR_INFO, "  Destroying");
     }
     delete this;
   }
 }
 
-// The thread that calls this loans itself to the logical thread so as to
+// The thread that calls this loans itself to the work serializer so as to
 // execute all the scheduled callback. This is called from within
-// LogicalThread::Run() after executing a callback immediately, and hence size_
-// is atleast 1.
-void LogicalThreadImpl::DrainQueue() {
+// WorkSerializer::Run() after executing a callback immediately, and hence size_
+// is at least 1.
+void WorkSerializer::WorkSerializerImpl::DrainQueue() {
   while (true) {
-    if (GRPC_TRACE_FLAG_ENABLED(grpc_logical_thread_trace)) {
-      gpr_log(GPR_INFO, "LogicalThread::DrainQueue() %p", this);
+    if (GRPC_TRACE_FLAG_ENABLED(grpc_work_serializer_trace)) {
+      gpr_log(GPR_INFO, "WorkSerializer::DrainQueue() %p", this);
     }
     size_t prev_size = size_.FetchSub(1);
     GPR_DEBUG_ASSERT(prev_size >= 1);
     // It is possible that while draining the queue, one of the callbacks ended
-    // up orphaning the logical thread. In that case, delete the object.
+    // up orphaning the work serializer. In that case, delete the object.
     if (prev_size == 1) {
-      if (GRPC_TRACE_FLAG_ENABLED(grpc_logical_thread_trace)) {
+      if (GRPC_TRACE_FLAG_ENABLED(grpc_work_serializer_trace)) {
         gpr_log(GPR_INFO, "  Queue Drained. Destroying");
       }
       delete this;
       return;
     }
     if (prev_size == 2) {
-      if (GRPC_TRACE_FLAG_ENABLED(grpc_logical_thread_trace)) {
+      if (GRPC_TRACE_FLAG_ENABLED(grpc_work_serializer_trace)) {
         gpr_log(GPR_INFO, "  Queue Drained");
       }
       return;
     }
-    // There is atleast one callback on the queue. Pop the callback from the
+    // There is at least one callback on the queue. Pop the callback from the
     // queue and execute it.
     CallbackWrapper* cb_wrapper = nullptr;
     bool empty_unused;
@@ -110,11 +126,11 @@ void LogicalThreadImpl::DrainQueue() {
                 queue_.PopAndCheckEnd(&empty_unused))) == nullptr) {
       // This can happen either due to a race condition within the mpscq
       // implementation or because of a race with Run()
-      if (GRPC_TRACE_FLAG_ENABLED(grpc_logical_thread_trace)) {
+      if (GRPC_TRACE_FLAG_ENABLED(grpc_work_serializer_trace)) {
         gpr_log(GPR_INFO, "  Queue returned nullptr, trying again");
       }
     }
-    if (GRPC_TRACE_FLAG_ENABLED(grpc_logical_thread_trace)) {
+    if (GRPC_TRACE_FLAG_ENABLED(grpc_work_serializer_trace)) {
       gpr_log(GPR_INFO, "  Running item %p : callback scheduled at [%s:%d]",
               cb_wrapper, cb_wrapper->location.file(),
               cb_wrapper->location.line());
@@ -123,4 +139,17 @@ void LogicalThreadImpl::DrainQueue() {
     delete cb_wrapper;
   }
 }
+
+// WorkSerializer
+
+WorkSerializer::WorkSerializer()
+    : impl_(MakeOrphanable<WorkSerializerImpl>()) {}
+
+WorkSerializer::~WorkSerializer() {}
+
+void WorkSerializer::Run(std::function<void()> callback,
+                         const grpc_core::DebugLocation& location) {
+  impl_->Run(std::move(callback), location);
+}
+
 }  // namespace grpc_core
