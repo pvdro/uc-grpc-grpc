@@ -21,3 +21,4 @@ RUN apt-get update && apt-get install -y unzip && apt-get clean
 # this docker image minimal by not installing the other runtimes.
 ENV SKIP_NET45_DISTRIBTEST=1
 ENV SKIP_NETCOREAPP21_DISTRIBTEST=1
+ENV SKIP_NETCOREAPP31_DISTRIBTEST=1
