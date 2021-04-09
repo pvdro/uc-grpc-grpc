@@ -144,7 +144,7 @@ static void test_retry_cancellation(grpc_end2end_test_config config,
               "}")),
   };
   grpc_channel_args client_args = {GPR_ARRAY_SIZE(args), args};
-  std::string name = absl::StrCat("retry_cancellation/%s", mode.name);
+  std::string name = absl::StrCat("retry_cancellation/", mode.name);
   grpc_end2end_test_fixture f =
       begin_test(config, name.c_str(), &client_args, nullptr);
 
