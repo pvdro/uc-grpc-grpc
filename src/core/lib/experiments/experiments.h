@@ -21,17 +21,18 @@
 
 #include <stddef.h>
 
+#include "src/core/lib/experiments/config.h"
+
 namespace grpc_core {
 
-bool IsTcpFrameSizeTuningEnabled();
-bool IsTcpReadChunksEnabled();
-bool IsTcpRcvLowatEnabled();
+inline bool IsTcpFrameSizeTuningEnabled() { return IsExperimentEnabled(0); }
+inline bool IsTcpReadChunksEnabled() { return IsExperimentEnabled(1); }
+inline bool IsTcpRcvLowatEnabled() { return IsExperimentEnabled(2); }
 
 struct ExperimentMetadata {
   const char* name;
   const char* description;
   bool default_value;
-  bool (*is_enabled)();
 };
 
 constexpr const size_t kNumExperiments = 3;
