@@ -21,3 +21,5 @@ ADD clang_format_all_the_things.sh /
 RUN chmod a+rx /clang_format_all_the_things.sh
 
 CMD ["echo 'Run with tools/distrib/clang_format_code.sh'"]
+
+
