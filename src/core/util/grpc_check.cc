@@ -13,10 +13,14 @@
 // limitations under the License.
 
 #ifdef GRPC_POSTMORTEM_CHECKS
+#include "src/core/lib/iomgr/exec_ctx.h"
 #include "src/core/util/postmortem_emit.h"
 
 bool PostMortemEmitAndReturnTrue() {
+  grpc_core::ExecCtx exec_ctx;
   grpc_core::PostMortemEmit();
   return true;
 }
+#else
+bool PostMortemEmitAndReturnTrue() { return true; }
 #endif
